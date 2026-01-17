@@ -283,41 +283,109 @@
   function extractFromRow(row, fieldSelectors) {
     const data = {};
     
-    // Try to get row ID
-    data.id = row.getAttribute('data-id') || row.getAttribute('id') || row.getAttribute('data-recordid') || '';
+    // Try to get row ID from various attributes
+    data.id = row.getAttribute('data-id') || 
+              row.getAttribute('id') || 
+              row.getAttribute('data-recordid') ||
+              row.getAttribute('data-entity-id') ||
+              `row-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
     
-    // Extract each field
+    // Extract each field using selectors
     for (const [field, selectors] of Object.entries(fieldSelectors)) {
       data[field] = getTextContent(row, selectors);
     }
 
-    // Fallback: extract from table cells by index
+    // Fallback: extract from table cells by index and header names
     const cells = row.querySelectorAll('td');
     if (cells.length > 0) {
-      const headers = getTableHeaders(row.closest('table'));
+      const table = row.closest('table');
+      const headers = getTableHeaders(table);
+      
       cells.forEach((cell, index) => {
-        const headerName = headers[index]?.toLowerCase().replace(/\s+/g, '') || '';
+        const headerName = (headers[index] || '').toLowerCase().replace(/\s+/g, '');
         const value = cell.textContent?.trim() || '';
+        const link = cell.querySelector('a');
+        const linkText = link?.textContent?.trim() || '';
         
-        if (!data.name && (headerName.includes('name') || index === 1)) {
-          data.name = data.name || value;
+        // Use link text preferentially for name fields
+        const cellValue = linkText || value;
+        
+        if (!data.name && (headerName.includes('name') || headerName.includes('full') || index === 1)) {
+          data.name = data.name || cellValue;
         }
-        if (!data.email && headerName.includes('email')) {
-          data.email = value;
+        if (!data.email && (headerName.includes('email') || cell.querySelector('a[href^="mailto:"]'))) {
+          data.email = cell.querySelector('a[href^="mailto:"]')?.textContent?.trim() || value;
         }
-        if (!data.phone && headerName.includes('phone')) {
+        if (!data.phone && (headerName.includes('phone') || headerName.includes('mobile'))) {
           data.phone = value;
         }
-        if (!data.company && headerName.includes('company')) {
-          data.company = value;
+        if (!data.company && (headerName.includes('company') || headerName.includes('account'))) {
+          data.company = cellValue;
         }
         if (!data.owner && headerName.includes('owner')) {
-          data.owner = value;
+          data.owner = cellValue;
+        }
+        if (!data.status && headerName.includes('status')) {
+          data.status = cellValue;
+        }
+        if (!data.leadSource && headerName.includes('source')) {
+          data.leadSource = cellValue;
         }
       });
     }
 
     return data;
+  }
+
+  // Alternative extraction when standard table rows don't work
+  function extractFromListView(module) {
+    const records = [];
+    
+    // Try to find the list view container
+    const listContainer = document.querySelector(
+      '.lv-listview, [class*="listview"], [class*="list-view"], ' +
+      '.entityListView, [class*="record-list"], .cv-listview'
+    );
+    
+    if (!listContainer) return records;
+
+    // Get all row elements
+    const rows = listContainer.querySelectorAll(
+      'tr[data-id], tr[data-recordid], tr[id^="row_"], ' +
+      '[class*="record-row"], [class*="entity-row"], ' +
+      '.lv-row, [class*="listRow"]'
+    );
+
+    rows.forEach(row => {
+      const record = {
+        id: row.getAttribute('data-id') || row.getAttribute('data-recordid') || row.id || '',
+        sourceUrl: window.location.href
+      };
+
+      // Get all text content from cells
+      const cells = row.querySelectorAll('td, [class*="cell"]');
+      cells.forEach((cell, idx) => {
+        const text = cell.textContent?.trim();
+        if (!text) return;
+        
+        // First non-checkbox cell is usually the name
+        if (idx === 1 || (idx === 0 && !cell.querySelector('input[type="checkbox"]'))) {
+          const link = cell.querySelector('a');
+          record.name = link?.textContent?.trim() || text;
+        }
+        
+        // Look for email pattern
+        if (text.includes('@') && !record.email) {
+          record.email = text;
+        }
+      });
+
+      if (record.name || record.email) {
+        records.push(record);
+      }
+    });
+
+    return records;
   }
 
   function getTableHeaders(table) {
@@ -327,30 +395,63 @@
     return Array.from(headerRow.querySelectorAll('th, td')).map(cell => cell.textContent?.trim() || '');
   }
 
+  // Generic row selector for Zoho CRM
+  function getListViewRows() {
+    // Try multiple selector patterns for Zoho CRM list views
+    const selectorPatterns = [
+      'tbody tr[data-id]',
+      'tbody tr[data-recordid]',
+      'tbody tr[id^="row_"]',
+      'tr.listViewEntryRecord',
+      'tr.entityListRow',
+      'tr[class*="listRow"]',
+      'table[class*="list"] tbody tr',
+      '.lv-listview tbody tr',
+      '[class*="record-list"] tr'
+    ];
+
+    for (const selector of selectorPatterns) {
+      const rows = document.querySelectorAll(selector);
+      // Filter out header rows
+      const dataRows = Array.from(rows).filter(row => 
+        !row.querySelector('th') && 
+        !row.classList.contains('header') &&
+        row.querySelectorAll('td').length > 0
+      );
+      if (dataRows.length > 0) {
+        return dataRows;
+      }
+    }
+    return [];
+  }
+
   // Leads Extractor
   function extractLeads() {
     const records = [];
     const selectors = {
-      name: ['[data-field="Full_Name"]', '[data-field="Lead_Name"]', '.leadName', 'a.listViewNameLink'],
-      company: ['[data-field="Company"]', '.company'],
-      email: ['[data-field="Email"]', '.email', 'a[href^="mailto:"]'],
-      phone: ['[data-field="Phone"]', '.phone'],
-      leadSource: ['[data-field="Lead_Source"]', '.leadSource'],
-      leadStatus: ['[data-field="Lead_Status"]', '.leadStatus'],
-      owner: ['[data-field="Owner"]', '[data-field="Lead_Owner"]', '.owner']
+      name: ['[data-field="Full_Name"]', '[data-field="Lead_Name"]', '.leadName', 'a.listViewNameLink', 'td:nth-child(2) a', 'td:nth-child(3) a'],
+      company: ['[data-field="Company"]', '.company', 'td[data-col="Company"]'],
+      email: ['[data-field="Email"]', '.email', 'a[href^="mailto:"]', 'td[data-col="Email"]'],
+      phone: ['[data-field="Phone"]', '.phone', 'td[data-col="Phone"]'],
+      leadSource: ['[data-field="Lead_Source"]', '.leadSource', 'td[data-col="Lead Source"]'],
+      leadStatus: ['[data-field="Lead_Status"]', '.leadStatus', 'td[data-col="Lead Status"]'],
+      owner: ['[data-field="Owner"]', '[data-field="Lead_Owner"]', '.owner', 'td[data-col="Lead Owner"]']
     };
 
-    const rows = document.querySelectorAll('tbody tr[id], tbody tr[data-id], tr.listViewEntryRecord, tr.entityListRow, tr[class*="Row"]');
+    const rows = getListViewRows();
     
     rows.forEach(row => {
-      if (row.querySelector('th') || row.classList.contains('header')) return;
-      
       const data = extractFromRow(row, selectors);
       if (data.name || data.email) {
         data.sourceUrl = window.location.href;
         records.push(data);
       }
     });
+
+    // Fallback if no records found
+    if (records.length === 0) {
+      return extractFromListView('leads');
+    }
 
     return records;
   }
@@ -359,25 +460,28 @@
   function extractContacts() {
     const records = [];
     const selectors = {
-      name: ['[data-field="Full_Name"]', '[data-field="Contact_Name"]', '.contactName', 'a.listViewNameLink'],
-      email: ['[data-field="Email"]', '.email', 'a[href^="mailto:"]'],
-      phone: ['[data-field="Phone"]', '.phone'],
-      accountName: ['[data-field="Account_Name"]', '.accountName'],
-      owner: ['[data-field="Owner"]', '[data-field="Contact_Owner"]', '.owner'],
+      name: ['[data-field="Full_Name"]', '[data-field="Contact_Name"]', '.contactName', 'a.listViewNameLink', 'td:nth-child(2) a', 'td:nth-child(3) a'],
+      email: ['[data-field="Email"]', '.email', 'a[href^="mailto:"]', 'td[data-col="Email"]'],
+      phone: ['[data-field="Phone"]', '.phone', 'td[data-col="Phone"]'],
+      accountName: ['[data-field="Account_Name"]', '.accountName', 'td[data-col="Account Name"]'],
+      owner: ['[data-field="Owner"]', '[data-field="Contact_Owner"]', '.owner', 'td[data-col="Contact Owner"]'],
       mailingAddress: ['[data-field="Mailing_Address"]', '[data-field="Mailing_Street"]', '.address']
     };
 
-    const rows = document.querySelectorAll('tbody tr[id], tbody tr[data-id], tr.listViewEntryRecord, tr.entityListRow, tr[class*="Row"]');
+    const rows = getListViewRows();
     
     rows.forEach(row => {
-      if (row.querySelector('th') || row.classList.contains('header')) return;
-      
       const data = extractFromRow(row, selectors);
       if (data.name || data.email) {
         data.sourceUrl = window.location.href;
         records.push(data);
       }
     });
+
+    // Fallback
+    if (records.length === 0) {
+      return extractFromListView('contacts');
+    }
 
     return records;
   }
@@ -540,62 +644,195 @@
   function extractDealsFromKanban() {
     const records = [];
     
-    // Get pipeline name from header
-    const pipelineHeader = document.querySelector('.pipelineHeader, .kanbanHeader, [class*="pipeline-name"]');
+    // Get pipeline name from header or dropdown
+    const pipelineHeader = document.querySelector(
+      '.pipelineHeader, .kanbanHeader, [class*="pipeline-name"], ' +
+      '.pipelineDropdown .selectedValue, [class*="pipeline"] .selected, ' +
+      '.cvHeaderPipeline, .selectedPipeline'
+    );
     const pipelineName = pipelineHeader?.textContent?.trim() || 'Default Pipeline';
 
-    // Get all kanban columns (stages)
-    const columns = document.querySelectorAll('.kanbanColumn, [class*="kanban-column"], .stageColumn, .cvKanbanColumn');
+    // Zoho CRM Kanban - Try multiple selector patterns
+    // Pattern 1: Standard Kanban columns
+    let columns = document.querySelectorAll(
+      '.kanbanColumn, [class*="kanban-column"], .stageColumn, .cvKanbanColumn, ' +
+      '[class*="stageview-column"], [class*="pipeline-column"], ' +
+      '[data-stage], .laneContainer, [class*="lane-container"]'
+    );
+
+    // Pattern 2: If no columns found, look for card containers directly
+    if (columns.length === 0) {
+      // Zoho may render cards in a different structure
+      const allCards = document.querySelectorAll(
+        '[class*="kanban"] [class*="card"], [class*="pipeline"] [class*="card"], ' +
+        '[class*="deal-card"], [class*="record-card"], [data-recordid], ' +
+        '[class*="entityCard"], .lv-kanban-card, [class*="laneCard"]'
+      );
+      
+      allCards.forEach(card => {
+        const record = extractDealFromCard(card, pipelineName);
+        if (record && record.name) {
+          records.push(record);
+        }
+      });
+      
+      return records;
+    }
     
     columns.forEach(column => {
-      const stageHeader = column.querySelector('.stageHeader, .columnHeader, [class*="stage-name"], .cvKanbanStageHeader');
-      const stageName = stageHeader?.textContent?.trim() || 'Unknown Stage';
+      // Get stage name from column header
+      const stageHeader = column.querySelector(
+        '.stageHeader, .columnHeader, [class*="stage-name"], .cvKanbanStageHeader, ' +
+        '[class*="lane-header"], [class*="column-header"], .laneTitle, ' +
+        'h3, h4, .headerText, [class*="header"] span'
+      );
+      const stageName = stageHeader?.textContent?.trim()?.split('\n')[0] || 
+                       column.getAttribute('data-stage') || 
+                       'Unknown Stage';
       
-      // Get cards in this column
-      const cards = column.querySelectorAll('.kanbanCard, [class*="kanban-card"], .dealCard, .cvKanbanCard');
+      // Get cards in this column - try multiple patterns
+      const cards = column.querySelectorAll(
+        '.kanbanCard, [class*="kanban-card"], .dealCard, .cvKanbanCard, ' +
+        '[class*="card"]:not([class*="header"]), [data-recordid], ' +
+        '.entityCard, .lv-kanban-card, [class*="laneCard"]'
+      );
       
       cards.forEach(card => {
-        const data = {
-          id: card.getAttribute('data-id') || card.getAttribute('data-recordid') || '',
-          name: card.querySelector('.cardTitle, .dealName, [class*="card-title"], a')?.textContent?.trim() || '',
-          amount: 0,
-          stage: stageName,
-          pipeline: pipelineName,
-          probability: 0,
-          closingDate: '',
-          owner: '',
-          associatedAccount: '',
-          associatedContact: '',
-          team: [],
-          splits: [],
-          sourceUrl: window.location.href
-        };
-
-        // Extract amount
-        const amountEl = card.querySelector('.amount, .dealAmount, [class*="amount"]');
-        if (amountEl) {
-          data.amount = parseFloat(amountEl.textContent.replace(/[^0-9.-]/g, '')) || 0;
-        }
-
-        // Extract owner
-        const ownerEl = card.querySelector('.owner, .dealOwner, [class*="owner"], .userAvatar');
-        if (ownerEl) {
-          data.owner = ownerEl.getAttribute('title') || ownerEl.textContent?.trim() || '';
-        }
-
-        // Extract closing date
-        const dateEl = card.querySelector('.closingDate, [class*="date"]');
-        if (dateEl) {
-          data.closingDate = dateEl.textContent?.trim() || '';
-        }
-
-        if (data.name) {
+        const data = extractDealFromCard(card, pipelineName, stageName);
+        if (data && data.name) {
           records.push(data);
         }
       });
     });
 
     return records;
+  }
+
+  function extractDealFromCard(card, pipelineName, stageName = '') {
+    const data = {
+      id: card.getAttribute('data-id') || card.getAttribute('data-recordid') || 
+          card.getAttribute('id') || `deal-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+      name: '',
+      amount: 0,
+      stage: stageName,
+      pipeline: pipelineName,
+      probability: 0,
+      closingDate: '',
+      owner: '',
+      associatedAccount: '',
+      associatedContact: '',
+      team: [],
+      splits: [],
+      sourceUrl: window.location.href
+    };
+
+    // Extract deal name - try multiple selectors
+    const nameSelectors = [
+      '.cardTitle', '.dealName', '[class*="card-title"]', '[class*="deal-name"]',
+      'a[href*="Deal"]', 'a[href*="Potential"]', '.entityName', '.recordName',
+      '[class*="title"]', 'a', 'h3', 'h4', '.name'
+    ];
+    for (const selector of nameSelectors) {
+      const el = card.querySelector(selector);
+      if (el && el.textContent?.trim()) {
+        data.name = el.textContent.trim().split('\n')[0];
+        break;
+      }
+    }
+
+    // Extract amount - look for currency values (Rs., $, etc.)
+    const amountSelectors = [
+      '.amount', '.dealAmount', '[class*="amount"]', '[class*="value"]',
+      '[class*="price"]', '[class*="currency"]'
+    ];
+    for (const selector of amountSelectors) {
+      const el = card.querySelector(selector);
+      if (el) {
+        const text = el.textContent || '';
+        const match = text.match(/[\d,]+\.?\d*/);
+        if (match) {
+          data.amount = parseFloat(match[0].replace(/,/g, '')) || 0;
+          break;
+        }
+      }
+    }
+    
+    // Also check card text for amount patterns like "Rs. 70,000.00"
+    if (data.amount === 0) {
+      const cardText = card.textContent || '';
+      const amountMatch = cardText.match(/(?:Rs\.?|₹|\$|USD|EUR)\s*([\d,]+\.?\d*)/i);
+      if (amountMatch) {
+        data.amount = parseFloat(amountMatch[1].replace(/,/g, '')) || 0;
+      }
+    }
+
+    // Extract stage from card if not passed
+    if (!data.stage) {
+      const stageSelectors = ['.stage', '[class*="stage"]', '[class*="status"]'];
+      for (const selector of stageSelectors) {
+        const el = card.querySelector(selector);
+        if (el) {
+          data.stage = el.textContent?.trim() || '';
+          break;
+        }
+      }
+    }
+
+    // Extract owner
+    const ownerSelectors = [
+      '.owner', '.dealOwner', '[class*="owner"]', '.userAvatar',
+      '[class*="assignee"]', '[class*="user-name"]'
+    ];
+    for (const selector of ownerSelectors) {
+      const el = card.querySelector(selector);
+      if (el) {
+        data.owner = el.getAttribute('title') || el.textContent?.trim() || '';
+        if (data.owner) break;
+      }
+    }
+
+    // Extract closing date
+    const dateSelectors = [
+      '.closingDate', '[class*="date"]', '[class*="closing"]',
+      'time', '[datetime]'
+    ];
+    for (const selector of dateSelectors) {
+      const el = card.querySelector(selector);
+      if (el) {
+        data.closingDate = el.getAttribute('datetime') || el.textContent?.trim() || '';
+        if (data.closingDate) break;
+      }
+    }
+    
+    // Try to extract date from card text (pattern: DD/MM/YYYY)
+    if (!data.closingDate) {
+      const dateMatch = card.textContent?.match(/\d{1,2}\/\d{1,2}\/\d{4}/);
+      if (dateMatch) {
+        data.closingDate = dateMatch[0];
+      }
+    }
+
+    // Extract account name
+    const accountSelectors = ['[class*="account"]', '[class*="company"]'];
+    for (const selector of accountSelectors) {
+      const el = card.querySelector(selector);
+      if (el) {
+        data.associatedAccount = el.textContent?.trim() || '';
+        if (data.associatedAccount) break;
+      }
+    }
+
+    // Extract contact name  
+    const contactSelectors = ['[class*="contact"]', '[class*="person"]'];
+    for (const selector of contactSelectors) {
+      const el = card.querySelector(selector);
+      if (el) {
+        data.associatedContact = el.textContent?.trim() || '';
+        if (data.associatedContact) break;
+      }
+    }
+
+    return data;
   }
 
   function extractDealTeam(element) {
