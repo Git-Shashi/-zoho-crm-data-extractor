@@ -1,0 +1,719 @@
+// Content Script for Zoho CRM Data Extractor
+// Handles DOM extraction and Shadow DOM indicator
+
+(function() {
+  'use strict';
+
+  // ==================== CONSTANTS ====================
+  const MODULES = {
+    LEADS: 'leads',
+    CONTACTS: 'contacts',
+    ACCOUNTS: 'accounts',
+    DEALS: 'deals',
+    TASKS: 'tasks'
+  };
+
+  const MODULE_URL_PATTERNS = {
+    leads: [/\/Leads/i, /tab\/Leads/i, /module=Leads/i],
+    contacts: [/\/Contacts/i, /tab\/Contacts/i, /module=Contacts/i],
+    accounts: [/\/Accounts/i, /tab\/Accounts/i, /module=Accounts/i],
+    deals: [/\/Deals/i, /\/Potentials/i, /tab\/Deals/i, /tab\/Potentials/i],
+    tasks: [/\/Tasks/i, /\/Activities/i, /tab\/Tasks/i]
+  };
+
+  // ==================== SHADOW DOM INDICATOR ====================
+  class ShadowIndicator {
+    constructor() {
+      this.host = null;
+      this.shadow = null;
+      this.isVisible = false;
+    }
+
+    create() {
+      if (this.host) return;
+
+      this.host = document.createElement('div');
+      this.host.id = 'zoho-extractor-indicator';
+      this.shadow = this.host.attachShadow({ mode: 'closed' });
+
+      const styles = document.createElement('style');
+      styles.textContent = `
+        :host {
+          position: fixed !important;
+          top: 20px !important;
+          right: 20px !important;
+          z-index: 2147483647 !important;
+          font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+        }
+        
+        .indicator {
+          background: white;
+          border-radius: 12px;
+          padding: 16px 20px;
+          box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+          min-width: 280px;
+          animation: slideIn 0.3s ease;
+        }
+        
+        @keyframes slideIn {
+          from { transform: translateX(120%); opacity: 0; }
+          to { transform: translateX(0); opacity: 1; }
+        }
+        
+        @keyframes slideOut {
+          from { transform: translateX(0); opacity: 1; }
+          to { transform: translateX(120%); opacity: 0; }
+        }
+        
+        .indicator.hiding {
+          animation: slideOut 0.3s ease forwards;
+        }
+        
+        .header {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          margin-bottom: 12px;
+        }
+        
+        .icon {
+          width: 32px;
+          height: 32px;
+          background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+          border-radius: 8px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          color: white;
+          font-weight: bold;
+          font-size: 14px;
+        }
+        
+        .title {
+          font-size: 14px;
+          font-weight: 600;
+          color: #1a202c;
+        }
+        
+        .module-badge {
+          background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+          color: white;
+          padding: 4px 12px;
+          border-radius: 20px;
+          font-size: 11px;
+          font-weight: 600;
+          text-transform: uppercase;
+          letter-spacing: 0.5px;
+        }
+        
+        .status {
+          font-size: 13px;
+          color: #4a5568;
+          margin-bottom: 12px;
+        }
+        
+        .progress-container {
+          background: #e2e8f0;
+          border-radius: 4px;
+          height: 6px;
+          overflow: hidden;
+          margin-bottom: 8px;
+        }
+        
+        .progress-bar {
+          height: 100%;
+          background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+          transition: width 0.3s ease;
+          border-radius: 4px;
+        }
+        
+        .stats {
+          font-size: 12px;
+          color: #718096;
+        }
+        
+        .success .icon {
+          background: linear-gradient(135deg, #48bb78 0%, #38a169 100%);
+        }
+        
+        .success .module-badge {
+          background: linear-gradient(135deg, #48bb78 0%, #38a169 100%);
+        }
+        
+        .success .progress-bar {
+          background: linear-gradient(135deg, #48bb78 0%, #38a169 100%);
+        }
+        
+        .error .icon {
+          background: linear-gradient(135deg, #f56565 0%, #e53e3e 100%);
+        }
+        
+        .error .module-badge {
+          background: linear-gradient(135deg, #f56565 0%, #e53e3e 100%);
+        }
+        
+        .error .progress-bar {
+          background: linear-gradient(135deg, #f56565 0%, #e53e3e 100%);
+        }
+      `;
+
+      this.shadow.appendChild(styles);
+      
+      this.container = document.createElement('div');
+      this.container.className = 'indicator';
+      this.shadow.appendChild(this.container);
+    }
+
+    show(module, status, message = '', progress = 0, stats = null) {
+      this.create();
+      
+      if (!document.body.contains(this.host)) {
+        document.body.appendChild(this.host);
+      }
+
+      const stateClass = status === 'complete' ? 'success' : status === 'error' ? 'error' : '';
+      
+      this.container.className = `indicator ${stateClass}`;
+      this.container.innerHTML = `
+        <div class="header">
+          <div class="icon">Z</div>
+          <div>
+            <div class="title">Zoho CRM Extractor</div>
+            <span class="module-badge">${module.toUpperCase()}</span>
+          </div>
+        </div>
+        <div class="status">${message || this.getStatusMessage(status)}</div>
+        <div class="progress-container">
+          <div class="progress-bar" style="width: ${progress}%"></div>
+        </div>
+        ${stats ? `<div class="stats">Found ${stats.total} records (${stats.added} new, ${stats.updated} updated)</div>` : ''}
+      `;
+
+      this.isVisible = true;
+    }
+
+    getStatusMessage(status) {
+      const messages = {
+        'scanning': 'Scanning page for data...',
+        'extracting': 'Extracting records...',
+        'saving': 'Saving to storage...',
+        'complete': 'Extraction complete!',
+        'error': 'Extraction failed'
+      };
+      return messages[status] || 'Processing...';
+    }
+
+    updateProgress(progress, message) {
+      if (!this.shadow) return;
+      
+      const progressBar = this.shadow.querySelector('.progress-bar');
+      const statusEl = this.shadow.querySelector('.status');
+      
+      if (progressBar) progressBar.style.width = `${progress}%`;
+      if (statusEl && message) statusEl.textContent = message;
+    }
+
+    hide(delay = 2000) {
+      setTimeout(() => {
+        if (this.container) {
+          this.container.classList.add('hiding');
+          setTimeout(() => {
+            if (this.host && this.host.parentNode) {
+              this.host.parentNode.removeChild(this.host);
+            }
+            this.isVisible = false;
+          }, 300);
+        }
+      }, delay);
+    }
+  }
+
+  // ==================== MODULE DETECTOR ====================
+  function detectModule() {
+    const url = window.location.href;
+    
+    for (const [module, patterns] of Object.entries(MODULE_URL_PATTERNS)) {
+      for (const pattern of patterns) {
+        if (pattern.test(url)) {
+          return module;
+        }
+      }
+    }
+
+    // Fallback: check page content
+    const pageText = document.body.innerText.toLowerCase();
+    const breadcrumb = document.querySelector('.breadcrumb, [class*="module-name"], .crm-breadcrumb');
+    
+    if (breadcrumb) {
+      const text = breadcrumb.textContent.toLowerCase();
+      if (text.includes('lead')) return 'leads';
+      if (text.includes('contact')) return 'contacts';
+      if (text.includes('account')) return 'accounts';
+      if (text.includes('deal') || text.includes('potential')) return 'deals';
+      if (text.includes('task') || text.includes('activit')) return 'tasks';
+    }
+
+    return null;
+  }
+
+  function detectViewType() {
+    if (document.querySelector('.pipelineKanban, [class*="kanban"], .cvKanban, .dealKanban')) {
+      return 'kanban';
+    }
+    if (document.querySelector('[class*="canvas-view"], .canvasView')) {
+      return 'canvas';
+    }
+    return 'list';
+  }
+
+  // ==================== DATA EXTRACTORS ====================
+  
+  function getTextContent(element, selectors) {
+    if (!element) return '';
+    
+    for (const selector of selectors) {
+      const el = element.querySelector(selector);
+      if (el) {
+        return el.textContent?.trim() || el.getAttribute('title') || el.getAttribute('data-value') || '';
+      }
+    }
+    return '';
+  }
+
+  function extractFromRow(row, fieldSelectors) {
+    const data = {};
+    
+    // Try to get row ID
+    data.id = row.getAttribute('data-id') || row.getAttribute('id') || row.getAttribute('data-recordid') || '';
+    
+    // Extract each field
+    for (const [field, selectors] of Object.entries(fieldSelectors)) {
+      data[field] = getTextContent(row, selectors);
+    }
+
+    // Fallback: extract from table cells by index
+    const cells = row.querySelectorAll('td');
+    if (cells.length > 0) {
+      const headers = getTableHeaders(row.closest('table'));
+      cells.forEach((cell, index) => {
+        const headerName = headers[index]?.toLowerCase().replace(/\s+/g, '') || '';
+        const value = cell.textContent?.trim() || '';
+        
+        if (!data.name && (headerName.includes('name') || index === 1)) {
+          data.name = data.name || value;
+        }
+        if (!data.email && headerName.includes('email')) {
+          data.email = value;
+        }
+        if (!data.phone && headerName.includes('phone')) {
+          data.phone = value;
+        }
+        if (!data.company && headerName.includes('company')) {
+          data.company = value;
+        }
+        if (!data.owner && headerName.includes('owner')) {
+          data.owner = value;
+        }
+      });
+    }
+
+    return data;
+  }
+
+  function getTableHeaders(table) {
+    if (!table) return [];
+    const headerRow = table.querySelector('thead tr, tr:first-child');
+    if (!headerRow) return [];
+    return Array.from(headerRow.querySelectorAll('th, td')).map(cell => cell.textContent?.trim() || '');
+  }
+
+  // Leads Extractor
+  function extractLeads() {
+    const records = [];
+    const selectors = {
+      name: ['[data-field="Full_Name"]', '[data-field="Lead_Name"]', '.leadName', 'a.listViewNameLink'],
+      company: ['[data-field="Company"]', '.company'],
+      email: ['[data-field="Email"]', '.email', 'a[href^="mailto:"]'],
+      phone: ['[data-field="Phone"]', '.phone'],
+      leadSource: ['[data-field="Lead_Source"]', '.leadSource'],
+      leadStatus: ['[data-field="Lead_Status"]', '.leadStatus'],
+      owner: ['[data-field="Owner"]', '[data-field="Lead_Owner"]', '.owner']
+    };
+
+    const rows = document.querySelectorAll('tbody tr[id], tbody tr[data-id], tr.listViewEntryRecord, tr.entityListRow, tr[class*="Row"]');
+    
+    rows.forEach(row => {
+      if (row.querySelector('th') || row.classList.contains('header')) return;
+      
+      const data = extractFromRow(row, selectors);
+      if (data.name || data.email) {
+        data.sourceUrl = window.location.href;
+        records.push(data);
+      }
+    });
+
+    return records;
+  }
+
+  // Contacts Extractor
+  function extractContacts() {
+    const records = [];
+    const selectors = {
+      name: ['[data-field="Full_Name"]', '[data-field="Contact_Name"]', '.contactName', 'a.listViewNameLink'],
+      email: ['[data-field="Email"]', '.email', 'a[href^="mailto:"]'],
+      phone: ['[data-field="Phone"]', '.phone'],
+      accountName: ['[data-field="Account_Name"]', '.accountName'],
+      owner: ['[data-field="Owner"]', '[data-field="Contact_Owner"]', '.owner'],
+      mailingAddress: ['[data-field="Mailing_Address"]', '[data-field="Mailing_Street"]', '.address']
+    };
+
+    const rows = document.querySelectorAll('tbody tr[id], tbody tr[data-id], tr.listViewEntryRecord, tr.entityListRow, tr[class*="Row"]');
+    
+    rows.forEach(row => {
+      if (row.querySelector('th') || row.classList.contains('header')) return;
+      
+      const data = extractFromRow(row, selectors);
+      if (data.name || data.email) {
+        data.sourceUrl = window.location.href;
+        records.push(data);
+      }
+    });
+
+    return records;
+  }
+
+  // Accounts Extractor
+  function extractAccounts() {
+    const records = [];
+    const selectors = {
+      name: ['[data-field="Account_Name"]', '.accountName', 'a.listViewNameLink'],
+      website: ['[data-field="Website"]', '.website', 'a[href^="http"]'],
+      phone: ['[data-field="Phone"]', '.phone'],
+      industry: ['[data-field="Industry"]', '.industry'],
+      owner: ['[data-field="Owner"]', '[data-field="Account_Owner"]', '.owner'],
+      annualRevenue: ['[data-field="Annual_Revenue"]', '.revenue']
+    };
+
+    const rows = document.querySelectorAll('tbody tr[id], tbody tr[data-id], tr.listViewEntryRecord, tr.entityListRow, tr[class*="Row"]');
+    
+    rows.forEach(row => {
+      if (row.querySelector('th') || row.classList.contains('header')) return;
+      
+      const data = extractFromRow(row, selectors);
+      if (data.name) {
+        // Parse annual revenue as number
+        if (data.annualRevenue) {
+          data.annualRevenue = parseFloat(data.annualRevenue.replace(/[^0-9.-]/g, '')) || null;
+        }
+        data.sourceUrl = window.location.href;
+        records.push(data);
+      }
+    });
+
+    return records;
+  }
+
+  // Deals Extractor - handles both list and kanban views
+  function extractDeals() {
+    const viewType = detectViewType();
+    
+    if (viewType === 'kanban') {
+      return extractDealsFromKanban();
+    }
+    return extractDealsFromList();
+  }
+
+  function extractDealsFromList() {
+    const records = [];
+    const selectors = {
+      name: ['[data-field="Deal_Name"]', '.dealName', 'a.listViewNameLink'],
+      amount: ['[data-field="Amount"]', '.amount'],
+      stage: ['[data-field="Stage"]', '.stage'],
+      pipeline: ['[data-field="Pipeline"]', '.pipeline'],
+      probability: ['[data-field="Probability"]', '.probability'],
+      closingDate: ['[data-field="Closing_Date"]', '.closingDate'],
+      owner: ['[data-field="Owner"]', '[data-field="Deal_Owner"]', '.owner'],
+      associatedAccount: ['[data-field="Account_Name"]', '.accountName'],
+      associatedContact: ['[data-field="Contact_Name"]', '.contactName']
+    };
+
+    // Try to get current pipeline from filter/dropdown
+    const pipelineFilter = document.querySelector('.pipelineFilter .selected, [class*="pipeline-select"] .selected, .pipelineDropdown .selectedValue');
+    const currentPipeline = pipelineFilter?.textContent?.trim() || 'Default Pipeline';
+
+    const rows = document.querySelectorAll('tbody tr[id], tbody tr[data-id], tr.listViewEntryRecord, tr.entityListRow, tr[class*="Row"]');
+    
+    rows.forEach(row => {
+      if (row.querySelector('th') || row.classList.contains('header')) return;
+      
+      const data = extractFromRow(row, selectors);
+      if (data.name) {
+        // Parse amount as number
+        if (data.amount) {
+          data.amount = parseFloat(data.amount.replace(/[^0-9.-]/g, '')) || 0;
+        }
+        // Parse probability as number
+        if (data.probability) {
+          data.probability = parseFloat(data.probability.replace(/[^0-9.-]/g, '')) || 0;
+        }
+        // Set pipeline if not found
+        if (!data.pipeline) {
+          data.pipeline = currentPipeline;
+        }
+        // Extract team members if visible
+        data.team = extractDealTeam(row);
+        data.splits = extractDealSplits(row);
+        data.sourceUrl = window.location.href;
+        records.push(data);
+      }
+    });
+
+    return records;
+  }
+
+  function extractDealsFromKanban() {
+    const records = [];
+    
+    // Get pipeline name from header
+    const pipelineHeader = document.querySelector('.pipelineHeader, .kanbanHeader, [class*="pipeline-name"]');
+    const pipelineName = pipelineHeader?.textContent?.trim() || 'Default Pipeline';
+
+    // Get all kanban columns (stages)
+    const columns = document.querySelectorAll('.kanbanColumn, [class*="kanban-column"], .stageColumn, .cvKanbanColumn');
+    
+    columns.forEach(column => {
+      const stageHeader = column.querySelector('.stageHeader, .columnHeader, [class*="stage-name"], .cvKanbanStageHeader');
+      const stageName = stageHeader?.textContent?.trim() || 'Unknown Stage';
+      
+      // Get cards in this column
+      const cards = column.querySelectorAll('.kanbanCard, [class*="kanban-card"], .dealCard, .cvKanbanCard');
+      
+      cards.forEach(card => {
+        const data = {
+          id: card.getAttribute('data-id') || card.getAttribute('data-recordid') || '',
+          name: card.querySelector('.cardTitle, .dealName, [class*="card-title"], a')?.textContent?.trim() || '',
+          amount: 0,
+          stage: stageName,
+          pipeline: pipelineName,
+          probability: 0,
+          closingDate: '',
+          owner: '',
+          associatedAccount: '',
+          associatedContact: '',
+          team: [],
+          splits: [],
+          sourceUrl: window.location.href
+        };
+
+        // Extract amount
+        const amountEl = card.querySelector('.amount, .dealAmount, [class*="amount"]');
+        if (amountEl) {
+          data.amount = parseFloat(amountEl.textContent.replace(/[^0-9.-]/g, '')) || 0;
+        }
+
+        // Extract owner
+        const ownerEl = card.querySelector('.owner, .dealOwner, [class*="owner"], .userAvatar');
+        if (ownerEl) {
+          data.owner = ownerEl.getAttribute('title') || ownerEl.textContent?.trim() || '';
+        }
+
+        // Extract closing date
+        const dateEl = card.querySelector('.closingDate, [class*="date"]');
+        if (dateEl) {
+          data.closingDate = dateEl.textContent?.trim() || '';
+        }
+
+        if (data.name) {
+          records.push(data);
+        }
+      });
+    });
+
+    return records;
+  }
+
+  function extractDealTeam(element) {
+    const team = [];
+    const teamSection = element.querySelector('[class*="deal-team"], [data-field="Team"], .teamMembers');
+    
+    if (teamSection) {
+      const members = teamSection.querySelectorAll('.teamMember, [class*="user"], .memberChip');
+      members.forEach(member => {
+        team.push({
+          name: member.querySelector('.memberName, .userName')?.textContent?.trim() || member.textContent?.trim() || '',
+          role: member.querySelector('.memberRole, .userRole')?.textContent?.trim() || 'Team Member'
+        });
+      });
+    }
+    
+    return team;
+  }
+
+  function extractDealSplits(element) {
+    const splits = [];
+    const splitSection = element.querySelector('[class*="deal-split"], [data-field="Split"], .splitInfo');
+    
+    if (splitSection) {
+      const splitRows = splitSection.querySelectorAll('.splitRow, [class*="split-item"]');
+      splitRows.forEach(row => {
+        const userName = row.querySelector('.splitUser, .userName')?.textContent?.trim() || '';
+        const percentage = parseFloat(row.querySelector('.splitPercent, .percentage')?.textContent?.replace(/[^0-9.-]/g, '')) || 0;
+        const splitType = row.classList.contains('overlay') ? 'overlay' : 'revenue';
+        
+        if (userName) {
+          splits.push({ userName, percentage, splitType });
+        }
+      });
+    }
+    
+    return splits;
+  }
+
+  // Tasks Extractor
+  function extractTasks() {
+    const records = [];
+    const selectors = {
+      subject: ['[data-field="Subject"]', '.taskSubject', 'a.listViewNameLink'],
+      dueDate: ['[data-field="Due_Date"]', '.dueDate'],
+      status: ['[data-field="Status"]', '.status'],
+      priority: ['[data-field="Priority"]', '.priority'],
+      relatedTo: ['[data-field="What_Id"]', '[data-field="Related_To"]', '.relatedTo'],
+      assignedTo: ['[data-field="Owner"]', '[data-field="Assigned_To"]', '.assignee']
+    };
+
+    const rows = document.querySelectorAll('tbody tr[id], tbody tr[data-id], tr.listViewEntryRecord, tr.entityListRow, tr[class*="Row"]');
+    
+    rows.forEach(row => {
+      if (row.querySelector('th') || row.classList.contains('header')) return;
+      
+      const data = extractFromRow(row, selectors);
+      if (data.subject) {
+        // Parse related to field
+        if (data.relatedTo) {
+          const relatedEl = row.querySelector('[data-field="What_Id"], .relatedTo');
+          const moduleIcon = relatedEl?.querySelector('[class*="module-icon"], img');
+          const moduleType = moduleIcon?.getAttribute('alt')?.toLowerCase() || 
+                           moduleIcon?.className?.match(/icon-(\w+)/)?.[1] || 'record';
+          
+          data.relatedTo = {
+            type: moduleType,
+            name: data.relatedTo
+          };
+        }
+        data.sourceUrl = window.location.href;
+        records.push(data);
+      }
+    });
+
+    return records;
+  }
+
+  // ==================== MAIN EXTRACTION FUNCTION ====================
+  
+  const indicator = new ShadowIndicator();
+
+  async function performExtraction() {
+    const module = detectModule();
+    
+    if (!module) {
+      indicator.show('unknown', 'error', 'Could not detect module. Please navigate to a Zoho CRM module page.', 0);
+      indicator.hide(3000);
+      return { success: false, error: 'Module not detected' };
+    }
+
+    indicator.show(module, 'scanning', 'Scanning page for data...', 10);
+
+    await new Promise(resolve => setTimeout(resolve, 500));
+
+    indicator.updateProgress(30, 'Extracting records...');
+
+    let records = [];
+    
+    try {
+      switch (module) {
+        case 'leads':
+          records = extractLeads();
+          break;
+        case 'contacts':
+          records = extractContacts();
+          break;
+        case 'accounts':
+          records = extractAccounts();
+          break;
+        case 'deals':
+          records = extractDeals();
+          break;
+        case 'tasks':
+          records = extractTasks();
+          break;
+        default:
+          throw new Error(`Unknown module: ${module}`);
+      }
+
+      indicator.updateProgress(60, `Found ${records.length} records. Saving...`);
+
+      if (records.length === 0) {
+        indicator.show(module, 'error', 'No records found on this page. Try scrolling to load more data.', 100);
+        indicator.hide(3000);
+        return { success: false, error: 'No records found' };
+      }
+
+      // Send to background for storage
+      const response = await chrome.runtime.sendMessage({
+        action: 'EXTRACTION_COMPLETE',
+        payload: { module, records }
+      });
+
+      indicator.show(module, 'complete', 'Extraction complete!', 100, {
+        total: records.length,
+        added: response.added || records.length,
+        updated: response.updated || 0
+      });
+      
+      indicator.hide(3000);
+
+      return { 
+        success: true, 
+        module, 
+        count: records.length,
+        added: response.added,
+        updated: response.updated
+      };
+
+    } catch (error) {
+      console.error('Extraction error:', error);
+      indicator.show(module, 'error', `Error: ${error.message}`, 0);
+      indicator.hide(3000);
+      return { success: false, error: error.message };
+    }
+  }
+
+  // ==================== MESSAGE LISTENER ====================
+  
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    console.log('Content script received message:', message.action);
+
+    if (message.action === 'START_EXTRACTION') {
+      performExtraction()
+        .then(result => sendResponse(result))
+        .catch(error => sendResponse({ success: false, error: error.message }));
+      return true;
+    }
+
+    if (message.action === 'DETECT_MODULE') {
+      const module = detectModule();
+      const viewType = detectViewType();
+      sendResponse({ module, viewType });
+      return false;
+    }
+
+    if (message.action === 'PING') {
+      sendResponse({ success: true, message: 'Content script ready' });
+      return false;
+    }
+  });
+
+  // Log that content script is loaded
+  console.log('Zoho CRM Data Extractor content script loaded');
+  
+})();
