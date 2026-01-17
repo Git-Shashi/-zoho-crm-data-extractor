@@ -413,14 +413,80 @@
     return records;
   }
 
-  // Deals Extractor - handles both list and kanban views
+  // Deals Extractor - handles list, kanban, and canvas views
   function extractDeals() {
     const viewType = detectViewType();
     
     if (viewType === 'kanban') {
       return extractDealsFromKanban();
     }
+    if (viewType === 'canvas') {
+      return extractDealsFromCanvas();
+    }
     return extractDealsFromList();
+  }
+
+  function extractDealsFromCanvas() {
+    const records = [];
+    
+    // Canvas view uses custom layouts with various card/record structures
+    const canvasCards = document.querySelectorAll(
+      '.canvasCard, [class*="canvas-card"], .recordCard, [class*="record-tile"], .cv-record'
+    );
+
+    // Try to get pipeline context
+    const pipelineEl = document.querySelector('.pipelineFilter .selected, [class*="pipeline"] .selected, .cv-pipeline-name');
+    const currentPipeline = pipelineEl?.textContent?.trim() || 'Default Pipeline';
+
+    canvasCards.forEach(card => {
+      const data = {
+        id: card.getAttribute('data-id') || card.getAttribute('data-recordid') || '',
+        name: '',
+        amount: 0,
+        stage: '',
+        pipeline: currentPipeline,
+        probability: 0,
+        closingDate: '',
+        owner: '',
+        associatedAccount: '',
+        associatedContact: '',
+        team: [],
+        splits: [],
+        sourceUrl: window.location.href
+      };
+
+      // Try multiple selectors for canvas layout fields
+      const nameSelectors = ['.cv-deal-name', '.record-name', '[data-field="Deal_Name"]', '.cardTitle', 'a[href*="Deal"]'];
+      const amountSelectors = ['.cv-amount', '[data-field="Amount"]', '.amount', '.deal-amount'];
+      const stageSelectors = ['.cv-stage', '[data-field="Stage"]', '.stage', '.deal-stage'];
+      const ownerSelectors = ['.cv-owner', '[data-field="Owner"]', '.owner', '.record-owner'];
+      const dateSelectors = ['.cv-date', '[data-field="Closing_Date"]', '.closing-date'];
+
+      data.name = getTextFromSelectors(card, nameSelectors);
+      
+      const amountText = getTextFromSelectors(card, amountSelectors);
+      data.amount = parseFloat(amountText.replace(/[^0-9.-]/g, '')) || 0;
+      
+      data.stage = getTextFromSelectors(card, stageSelectors);
+      data.owner = getTextFromSelectors(card, ownerSelectors);
+      data.closingDate = getTextFromSelectors(card, dateSelectors);
+
+      if (data.name) {
+        records.push(data);
+      }
+    });
+
+    return records;
+  }
+
+  function getTextFromSelectors(parent, selectors) {
+    for (const selector of selectors) {
+      const el = parent.querySelector(selector);
+      if (el) {
+        return el.textContent?.trim() || el.getAttribute('title') || '';
+      }
+    }
+    return '';
   }
 
   function extractDealsFromList() {
@@ -608,11 +674,47 @@
     return records;
   }
 
+  // ==================== PAGINATION HANDLER ====================
+  
+  async function handlePagination() {
+    // Look for pagination controls
+    const paginationSelectors = [
+      '.pagination-next:not(.disabled)',
+      '[class*="next-page"]:not(.disabled)',
+      '.lv-next:not(.disabled)',
+      'a.next:not(.disabled)',
+      '.showMore:not(.disabled)',
+      '[class*="loadMore"]:not(.disabled)',
+      'button[data-action="next"]'
+    ];
+
+    for (const selector of paginationSelectors) {
+      const nextButton = document.querySelector(selector);
+      if (nextButton && !nextButton.disabled) {
+        return nextButton;
+      }
+    }
+    return null;
+  }
+
+  async function scrollToLoadMore() {
+    // Scroll to trigger lazy loading
+    const scrollContainer = document.querySelector('.listViewContainer, .lv-container, [class*="list-view"]') || window;
+    
+    if (scrollContainer === window) {
+      window.scrollTo(0, document.body.scrollHeight);
+    } else {
+      scrollContainer.scrollTop = scrollContainer.scrollHeight;
+    }
+    
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+
   // ==================== MAIN EXTRACTION FUNCTION ====================
   
   const indicator = new ShadowIndicator();
 
-  async function performExtraction() {
+  async function performExtraction(options = { autoPaginate: false, maxPages: 5 }) {
     const module = detectModule();
     
     if (!module) {
@@ -627,32 +729,63 @@
 
     indicator.updateProgress(30, 'Extracting records...');
 
-    let records = [];
+    let allRecords = [];
+    let pageCount = 0;
     
     try {
-      switch (module) {
-        case 'leads':
-          records = extractLeads();
-          break;
-        case 'contacts':
-          records = extractContacts();
-          break;
-        case 'accounts':
-          records = extractAccounts();
-          break;
-        case 'deals':
-          records = extractDeals();
-          break;
-        case 'tasks':
-          records = extractTasks();
-          break;
-        default:
-          throw new Error(`Unknown module: ${module}`);
+      // Extract from current page
+      const extractRecords = () => {
+        switch (module) {
+          case 'leads':
+            return extractLeads();
+          case 'contacts':
+            return extractContacts();
+          case 'accounts':
+            return extractAccounts();
+          case 'deals':
+            return extractDeals();
+          case 'tasks':
+            return extractTasks();
+          default:
+            throw new Error(`Unknown module: ${module}`);
+        }
+      };
+
+      // Initial extraction
+      let records = extractRecords();
+      allRecords = [...records];
+      pageCount = 1;
+
+      // Handle pagination if enabled
+      if (options.autoPaginate) {
+        let nextButton = await handlePagination();
+        
+        while (nextButton && pageCount < options.maxPages) {
+          indicator.updateProgress(30 + (pageCount * 10), `Page ${pageCount + 1}: Loading more...`);
+          
+          nextButton.click();
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          
+          const newRecords = extractRecords();
+          const uniqueRecords = newRecords.filter(
+            r => !allRecords.some(existing => 
+              (existing.id && existing.id === r.id) ||
+              (existing.email && existing.email === r.email) ||
+              (existing.name === r.name && existing.subject === r.subject)
+            )
+          );
+          
+          if (uniqueRecords.length === 0) break;
+          
+          allRecords = [...allRecords, ...uniqueRecords];
+          pageCount++;
+          nextButton = await handlePagination();
+        }
       }
 
-      indicator.updateProgress(60, `Found ${records.length} records. Saving...`);
+      indicator.updateProgress(60, `Found ${allRecords.length} records. Saving...`);
 
-      if (records.length === 0) {
+      if (allRecords.length === 0) {
         indicator.show(module, 'error', 'No records found on this page. Try scrolling to load more data.', 100);
         indicator.hide(3000);
         return { success: false, error: 'No records found' };
@@ -661,12 +794,12 @@
       // Send to background for storage
       const response = await chrome.runtime.sendMessage({
         action: 'EXTRACTION_COMPLETE',
-        payload: { module, records }
+        payload: { module, records: allRecords }
       });
 
-      indicator.show(module, 'complete', 'Extraction complete!', 100, {
-        total: records.length,
-        added: response.added || records.length,
+      indicator.show(module, 'complete', `Extraction complete! (${pageCount} page${pageCount > 1 ? 's' : ''})`, 100, {
+        total: allRecords.length,
+        added: response.added || allRecords.length,
         updated: response.updated || 0
       });
       
@@ -675,7 +808,8 @@
       return { 
         success: true, 
         module, 
-        count: records.length,
+        count: allRecords.length,
+        pages: pageCount,
         added: response.added,
         updated: response.updated
       };
@@ -694,7 +828,15 @@
     console.log('Content script received message:', message.action);
 
     if (message.action === 'START_EXTRACTION') {
-      performExtraction()
+      const options = message.payload || {};
+      performExtraction(options)
+        .then(result => sendResponse(result))
+        .catch(error => sendResponse({ success: false, error: error.message }));
+      return true;
+    }
+
+    if (message.action === 'START_EXTRACTION_WITH_PAGINATION') {
+      performExtraction({ autoPaginate: true, maxPages: message.payload?.maxPages || 5 })
         .then(result => sendResponse(result))
         .catch(error => sendResponse({ success: false, error: error.message }));
       return true;
