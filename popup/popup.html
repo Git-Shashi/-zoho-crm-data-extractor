@@ -4,36 +4,280 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Zoho CRM Data Extractor</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
   <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    
     body {
       width: 650px;
       height: 550px;
-      margin: 0;
-      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #f8fafc;
       overflow: hidden;
     }
-    .custom-scrollbar::-webkit-scrollbar {
-      width: 6px;
+    
+    .header {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white;
+      padding: 12px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
     }
-    .custom-scrollbar::-webkit-scrollbar-track {
-      background: #f1f1f1;
-      border-radius: 3px;
+    
+    .header-left { display: flex; align-items: center; gap: 10px; }
+    
+    .logo {
+      width: 32px; height: 32px;
+      background: rgba(255,255,255,0.2);
+      border-radius: 8px;
+      display: flex; align-items: center; justify-content: center;
+      font-weight: bold; font-size: 16px;
     }
-    .custom-scrollbar::-webkit-scrollbar-thumb {
-      background: #c1c1c1;
-      border-radius: 3px;
+    
+    .header-title { font-size: 16px; font-weight: 600; }
+    .header-subtitle { font-size: 11px; opacity: 0.8; }
+    
+    .extract-btn {
+      background: white; color: #667eea; border: none;
+      padding: 8px 16px; border-radius: 8px;
+      font-weight: 600; cursor: pointer;
+      display: flex; align-items: center; gap: 6px; font-size: 13px;
     }
-    .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-      background: #a1a1a1;
+    .extract-btn:hover { background: #f0f0ff; }
+    .extract-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    
+    .toolbar {
+      background: white; padding: 12px 16px;
+      border-bottom: 1px solid #e2e8f0;
+      display: flex; gap: 10px;
     }
+    
+    .search-box { flex: 1; position: relative; }
+    .search-box input {
+      width: 100%; padding: 8px 12px 8px 36px;
+      border: 1px solid #e2e8f0; border-radius: 8px;
+      font-size: 13px; outline: none;
+    }
+    .search-box input:focus { border-color: #667eea; box-shadow: 0 0 0 3px rgba(102,126,234,0.1); }
+    .search-icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: #94a3b8; }
+    
+    .toolbar-btn {
+      padding: 8px 12px; border: none; border-radius: 8px;
+      cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 13px;
+    }
+    .export-btn { background: #f1f5f9; color: #475569; }
+    .export-btn:hover { background: #e2e8f0; }
+    .clear-btn { background: #fef2f2; color: #dc2626; }
+    .clear-btn:hover { background: #fee2e2; }
+    
+    .tabs {
+      background: white; padding: 8px 16px;
+      border-bottom: 1px solid #e2e8f0;
+      display: flex; gap: 4px; overflow-x: auto;
+    }
+    
+    .tab {
+      padding: 8px 12px; border: none; background: transparent;
+      border-radius: 8px; cursor: pointer;
+      display: flex; align-items: center; gap: 6px;
+      font-size: 13px; color: #64748b; white-space: nowrap;
+    }
+    .tab:hover { background: #f1f5f9; }
+    .tab.active { background: #eef2ff; color: #4f46e5; }
+    
+    .tab-count {
+      background: #e2e8f0; padding: 2px 8px;
+      border-radius: 12px; font-size: 11px;
+    }
+    .tab.active .tab-count { background: #c7d2fe; color: #4338ca; }
+    
+    .sync-info {
+      padding: 8px 16px; background: #f8fafc;
+      font-size: 11px; color: #64748b;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    
+    .content {
+      height: calc(100% - 200px);
+      overflow-y: auto; padding: 16px;
+    }
+    .content::-webkit-scrollbar { width: 6px; }
+    .content::-webkit-scrollbar-track { background: #f1f5f9; }
+    .content::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+    
+    .record-card {
+      background: white; border: 1px solid #e2e8f0;
+      border-radius: 8px; padding: 12px; margin-bottom: 8px;
+      display: flex; justify-content: space-between; align-items: flex-start;
+    }
+    .record-card:hover { box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+    .record-info { flex: 1; min-width: 0; }
+    .record-name {
+      font-weight: 600; color: #1e293b; margin-bottom: 4px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .record-subtitle {
+      font-size: 12px; color: #64748b;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .record-email { font-size: 11px; color: #94a3b8; margin-top: 4px; }
+    .record-owner { font-size: 11px; color: #94a3b8; margin-top: 2px; }
+    .record-actions { display: flex; align-items: center; gap: 8px; }
+    
+    .badge {
+      padding: 4px 10px; border-radius: 12px;
+      font-size: 11px; font-weight: 500;
+    }
+    .badge-green { background: #dcfce7; color: #16a34a; }
+    .badge-gray { background: #f1f5f9; color: #475569; }
+    .badge-red { background: #fef2f2; color: #dc2626; }
+    
+    .delete-btn {
+      background: transparent; border: none; color: #94a3b8;
+      cursor: pointer; padding: 4px; border-radius: 4px;
+    }
+    .delete-btn:hover { background: #fef2f2; color: #dc2626; }
+    
+    .pipeline-group {
+      margin-bottom: 16px; border: 1px solid #e2e8f0;
+      border-radius: 8px; overflow: hidden;
+    }
+    .pipeline-header {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white; padding: 10px 16px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .pipeline-name { font-weight: 600; }
+    .pipeline-stats {
+      font-size: 12px; background: rgba(255,255,255,0.2);
+      padding: 4px 10px; border-radius: 12px;
+    }
+    .pipeline-content { padding: 12px; max-height: 200px; overflow-y: auto; }
+    
+    .empty-state { text-align: center; padding: 48px 24px; color: #64748b; }
+    .empty-icon {
+      width: 64px; height: 64px; background: #f1f5f9;
+      border-radius: 50%; margin: 0 auto 16px;
+      display: flex; align-items: center; justify-content: center; font-size: 24px;
+    }
+    .empty-title { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
+    .empty-text { font-size: 13px; }
+    
+    .loading { display: flex; align-items: center; justify-content: center; height: 100%; }
+    .spinner {
+      width: 32px; height: 32px;
+      border: 3px solid #e2e8f0; border-top-color: #667eea;
+      border-radius: 50%; animation: spin 1s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    
+    .notification {
+      position: fixed; top: 60px; left: 16px; right: 16px;
+      padding: 12px 16px; border-radius: 8px; font-size: 13px; z-index: 100;
+      animation: slideDown 0.3s ease;
+    }
+    @keyframes slideDown {
+      from { transform: translateY(-20px); opacity: 0; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+    .notification.success { background: #dcfce7; color: #16a34a; border: 1px solid #bbf7d0; }
+    .notification.error { background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; }
+    
+    .modal-overlay {
+      position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(0,0,0,0.5);
+      display: flex; align-items: center; justify-content: center; z-index: 200;
+    }
+    .modal { background: white; border-radius: 12px; padding: 24px; width: 300px; }
+    .modal-title { font-size: 18px; font-weight: 600; margin-bottom: 20px; }
+    .form-group { margin-bottom: 16px; }
+    .form-label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 8px; color: #374151; }
+    .form-select { width: 100%; padding: 8px 12px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; }
+    .radio-group { display: flex; gap: 16px; }
+    .radio-label { display: flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer; }
+    .modal-actions { display: flex; gap: 12px; margin-top: 24px; }
+    .modal-btn { flex: 1; padding: 10px; border: none; border-radius: 8px; font-size: 14px; font-weight: 500; cursor: pointer; }
+    .modal-btn.cancel { background: #f1f5f9; color: #475569; }
+    .modal-btn.primary { background: #667eea; color: white; }
+    
+    .hidden { display: none !important; }
   </style>
 </head>
 <body>
-  <div id="root"></div>
-  <script type="text/babel" src="popup.js"></script>
+  <div id="app">
+    <div class="header">
+      <div class="header-left">
+        <div class="logo">Z</div>
+        <div>
+          <div class="header-title">Zoho CRM Extractor</div>
+          <div class="header-subtitle" id="lastSync">Last sync: Never</div>
+        </div>
+      </div>
+      <button class="extract-btn" id="extractBtn">
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+        </svg>
+        Extract
+      </button>
+    </div>
+    
+    <div class="toolbar">
+      <div class="search-box">
+        <svg class="search-icon" width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+        </svg>
+        <input type="text" id="searchInput" placeholder="Search records...">
+      </div>
+      <button class="toolbar-btn export-btn" id="exportBtn">
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
+        </svg>
+        Export
+      </button>
+      <button class="toolbar-btn clear-btn" id="clearBtn" title="Clear current module">
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+        </svg>
+      </button>
+    </div>
+    
+    <div class="tabs" id="tabs"></div>
+    <div class="sync-info" id="syncInfo"></div>
+    <div class="content" id="content">
+      <div class="loading"><div class="spinner"></div></div>
+    </div>
+    
+    <div class="notification hidden" id="notification"></div>
+    
+    <div class="modal-overlay hidden" id="exportModal">
+      <div class="modal">
+        <div class="modal-title">Export Data</div>
+        <div class="form-group">
+          <label class="form-label">Module</label>
+          <select class="form-select" id="exportModule">
+            <option value="all">All Modules</option>
+            <option value="leads">Leads</option>
+            <option value="contacts">Contacts</option>
+            <option value="accounts">Accounts</option>
+            <option value="deals">Deals</option>
+            <option value="tasks">Tasks</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Format</label>
+          <div class="radio-group">
+            <label class="radio-label"><input type="radio" name="format" value="json" checked> JSON</label>
+            <label class="radio-label"><input type="radio" name="format" value="csv"> CSV</label>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button class="modal-btn cancel" id="cancelExport">Cancel</button>
+          <button class="modal-btn primary" id="confirmExport">Export</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  
+  <script src="popup-app.js"></script>
 </body>
 </html>
