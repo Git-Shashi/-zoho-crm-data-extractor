@@ -216,12 +216,38 @@ async function triggerExtraction(tabId) {
       return { success: false, error: 'Not a Zoho CRM page. Please navigate to Zoho CRM.' };
     }
 
-    // Send extract message to content script
-    const response = await chrome.tabs.sendMessage(targetTabId, {
-      action: 'START_EXTRACTION'
-    });
-
-    return response || { success: true, message: 'Extraction started' };
+    // Try to send message to content script
+    try {
+      const response = await chrome.tabs.sendMessage(targetTabId, {
+        action: 'START_EXTRACTION'
+      });
+      return response || { success: true, message: 'Extraction started' };
+    } catch (error) {
+      // Content script not loaded - inject it programmatically
+      console.log('Content script not found, injecting...');
+      
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: targetTabId },
+          files: ['content/content.js']
+        });
+        
+        // Wait a bit for script to initialize
+        await new Promise(resolve => setTimeout(resolve, 500));
+        
+        // Try again
+        const response = await chrome.tabs.sendMessage(targetTabId, {
+          action: 'START_EXTRACTION'
+        });
+        return response || { success: true, message: 'Extraction started' };
+      } catch (injectError) {
+        console.error('Failed to inject content script:', injectError);
+        return { 
+          success: false, 
+          error: 'Failed to load extractor. Please refresh the Zoho CRM page and try again.' 
+        };
+      }
+    }
   } catch (error) {
     console.error('Extraction trigger error:', error);
     return { success: false, error: error.message || 'Failed to start extraction' };
@@ -230,8 +256,8 @@ async function triggerExtraction(tabId) {
 
 // Listen for tab updates to potentially auto-detect modules
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === 'complete' && tab.url && tab.url.includes('zoho.com/crm')) {
-    // Tab loaded a Zoho CRM page
-    console.log('Zoho CRM page detected:', tab.url);
+  if (changeInfo.status === 'complete' && tab.url && tab.url.includes('zoho')) {
+    // Tab loaded a Zoho page
+    console.log('Zoho page detected:', tab.url);
   }
 });

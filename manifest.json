@@ -7,7 +7,8 @@
   "permissions": [
     "storage",
     "tabs",
-    "activeTab"
+    "activeTab",
+    "scripting"
   ],
   
   "host_permissions": [
@@ -25,12 +26,11 @@
   "content_scripts": [
     {
       "matches": [
-        "https://*.zoho.com/crm/*",
-        "https://crm.zoho.com/*",
-        "https://*.zoho.in/crm/*",
-        "https://crm.zoho.in/*",
-        "https://*.zoho.eu/crm/*",
-        "https://crm.zoho.eu/*"
+        "https://*.zoho.com/*",
+        "https://*.zoho.in/*",
+        "https://*.zoho.eu/*",
+        "https://*.zoho.com.au/*",
+        "https://*.zohocloud.ca/*"
       ],
       "js": ["content/content.js"],
       "css": [],
